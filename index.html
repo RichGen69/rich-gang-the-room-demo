@@ -863,6 +863,7 @@ function legendTitle(){var a=CAST.reduce(function(s,c){return s+S.rel[c.id]},0)/
   if(a>=45)return"The Angel of the Neon Coast";if(a>=25)return"Friend of the Table";if(a>=8)return"The Presence They Welcome";
   if(a>-8)return"The Presence Beyond the Glass";if(a>-25)return"The Cold One";if(a>-45)return"The Storm They Whisper About";return"The Demon of Ocean Drive"}
 function addLedger(html){S.ledger.unshift({html:html,when:now()});
+  if(S.ledger.length>200)S.ledger.length=200; /* bounded: newest 200, matching keepsake import */
   if(typeof activeTabName!=="undefined"&&activeTabName==="ledger")renderLedger()}
 function shift(id,delta,why){
   var c=byId[id],before=S.rel[id];S.rel[id]=clamp(S.rel[id]+delta);
@@ -2166,7 +2167,8 @@ function exportWorld(){
    range-checked, unknown character ids are dropped. Legitimate
    exports round-trip unchanged in substance. */
 function sanitizeLedgerHtml(html){
-  var text=String(html==null?"":html)
+  var text=String(html==null?"":html).slice(0,2000)
+    .replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g,"")
     .replace(/<span\s+style\s*=\s*(['"])color:var\(--(good|bad)\)\1\s*>/gi,"\u0001$2\u0002")
     .replace(/<\/span\s*>/gi,"\u0003")
     .replace(/<b\s*>/gi,"\u0004").replace(/<\/b\s*>/gi,"\u0005")
@@ -2176,11 +2178,14 @@ function sanitizeLedgerHtml(html){
     .replace(/\u0003/g,"</span>").replace(/\u0004/g,"<b>").replace(/\u0005/g,"</b>");
 }
 function sanitizeImportedWorld(d,cur,castIds,locations){
+  if(!d||typeof d!=="object"||Array.isArray(d))d={};
   function num(v,lo,hi,fallback){
     return (typeof v==="number"&&isFinite(v))?Math.max(lo,Math.min(hi,Math.round(v))):fallback;
   }
   function str(v,max,fallback){
-    return (typeof v==="string"&&v.length)?v.slice(0,max):fallback;
+    if(typeof v!=="string")return fallback;
+    var s=v.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g,"").trim();
+    return s?s.slice(0,max):fallback;
   }
   var out={};
   out.name=str(d.name,60,cur.name);
@@ -2197,9 +2202,10 @@ function sanitizeImportedWorld(d,cur,castIds,locations){
     .map(function(e){return{html:sanitizeLedgerHtml(e.html),
       when:str(e.when,32,"")}});
   out.legend=num(d.legend,0,1000000000,0);
-  out.avatar=(d.avatar&&typeof d.avatar==="object"&&typeof d.avatar.name==="string")
-    ?{name:d.avatar.name.slice(0,60),
-      title:str(d.avatar.title,120,""),gift:str(d.avatar.gift,200,"")}:null;
+  out.avatar=(d.avatar&&typeof d.avatar==="object"&&typeof d.avatar.name==="string"&&d.avatar.name.trim())
+    ?{name:str(d.avatar.name,60,"The Stranger"),
+      title:str(d.avatar.title,120,""),gift:str(d.avatar.gift,200,""),
+      look:str(d.avatar.look,200,"")}:null;
   out.avatarLoc=(locations.indexOf(d.avatarLoc)>-1)?d.avatarLoc:"Ocean Drive";
   out.talked={};out.hunts={};
   castIds.forEach(function(id){
@@ -2207,7 +2213,9 @@ function sanitizeImportedWorld(d,cur,castIds,locations){
   });
   if(d.hunts&&typeof d.hunts==="object")
     Object.keys(d.hunts).slice(0,100).forEach(function(k){
-      if(/^[a-z0-9_-]{1,40}$/i.test(k))out.hunts[k]=!!d.hunts[k];
+      if(/^[a-z0-9_-]{1,40}$/i.test(k)&&
+         ["__proto__","constructor","prototype","__definegetter__","__definesetter__","__lookupgetter__"]
+           .indexOf(k.toLowerCase())<0)out.hunts[k]=!!d.hunts[k];
     });
   out.notifications=(Array.isArray(d.notifications)?d.notifications:[]).slice(0,40)
     .filter(function(n){return n&&typeof n==="object"})
@@ -2224,6 +2232,7 @@ function sanitizeImportedWorld(d,cur,castIds,locations){
 }
 /* SANITIZE-END */
 function importWorld(file){
+  if(!file||file.size>2000000){toast("That keepsake is too large to be a Room world — nothing was changed");return}
   var reader=new FileReader();
   reader.onload=function(){
     try{
@@ -2235,6 +2244,13 @@ function importWorld(file){
       S.avatarLoc=clean.avatarLoc;S.talked=clean.talked;S.hunts=clean.hunts;
       S.notifications=clean.notifications;S.history=clean.history;
       if(clean.epIdx!==null){epIdx=clean.epIdx;renderEpisode()}
+      $("mode-toggle").textContent="Mode: "+(S.mode==="spirit"?"Spirit ✦":"Avatar ◆");
+      $("pick-spirit").setAttribute("aria-pressed",S.mode==="spirit");
+      $("pick-avatar").setAttribute("aria-pressed",S.mode==="avatar");
+      if(S.avatar){$("avatar-create").style.display="none";$("avatar-live").style.display="block";
+        $("avatar-head").textContent=S.avatar.name+(S.avatar.title?" · "+S.avatar.title:"");
+        $("avatar-loc").textContent=S.avatarLoc}
+      else{$("avatar-create").style.display="";$("avatar-live").style.display="none"}
       renderHunts();renderAll();renderStudio();
       addLedger("A world was <b>restored from a keepsake file</b>. The table remembers everything, again.");
       toast("World restored — they remember you, "+S.name);

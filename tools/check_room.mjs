@@ -91,11 +91,78 @@ if (escMatch && block) {
     avatarLoc: "Ocean Drive", talked: { cindy: true }, hunts: {},
     notifications: [], history: [{ t: 1, avg: 10, legend: 5, joy: 60 }], epIdx: 2,
   }, cur, ["cindy"], ["Ocean Drive"]);
+  const r2 = ctx.sanitizeImportedWorld({
+    name: "   ", mode: "avatar",
+    avatar: { name: "  Marlowe\u202e  ", title: "T", gift: "G", look: "Black suit, diamond cross" },
+    hunts: JSON.parse('{"__proto__":{"polluted":1},"constructor":1,"prototype":1,"__defineGetter__":1,"real-hunt":1}'),
+    ledger: [{ html: "x".repeat(5000) + "<b>late</b>", when: "now" },
+             { html: "\u0001good\u0002forged span\u0003 \u202eevil", when: "now" }],
+    notifications: [{ title: "  hi\u0007there  ", body: "b", when: "w", read: false }],
+  }, cur, ["cindy"], ["Ocean Drive"]);
+  check("import r2: whitespace name falls back, bidi stripped from avatar name",
+    r2.name === "Cur" && r2.avatar.name === "Marlowe");
+  check("import r2: avatar look preserved (was dropped -> 'undefined' in feed)",
+    r2.avatar.look === "Black suit, diamond cross");
+  check("import r2: prototype-shaped hunt keys dropped, no pollution",
+    Object.keys(r2.hunts).join() === "real-hunt" && !({}).polluted);
+  check("import r2: ledger entry length capped",
+    r2.ledger[0].html.length <= 2000 && !r2.ledger[0].html.includes("<b>late</b>"));
+  check("import r2: forged sentinel/control chars cannot mint allowed tags",
+    !r2.ledger[1].html.includes("<span") && !r2.ledger[1].html.includes("\u202e"));
+  check("import r2: notification title trimmed/control-stripped",
+    r2.notifications[0].title === "hithere");
+  const blankAvatar = ctx.sanitizeImportedWorld(
+    { avatar: { name: "   " } }, cur, ["cindy"], ["Ocean Drive"]);
+  check("import r2: whitespace-only avatar name is no avatar", blankAvatar.avatar === null);
+  for (const junk of [null, undefined, 42, "x", [1, 2]]) {
+    const safe = ctx.sanitizeImportedWorld(junk, cur, ["cindy"], ["Ocean Drive"]);
+    if (!(safe.name === "Cur" && safe.mode === "spirit")) {
+      check(`import r2: non-object world ${String(junk)} falls back`, false);
+    }
+  }
+  check("import r2: non-object worlds fall back without throwing", true);
+
   check("import: legitimate export round-trips",
     legit.name === "Richard" && legit.mode === "avatar" &&
     legit.rel.cindy === 42 && legit.emo.cindy.joy === 80 &&
     legit.ledger[0].html.includes("<b>Cindy</b>") &&
     legit.legend === 123 && legit.epIdx === 2);
+}
+
+// --- round-2 document + deployment guards ---
+const markup = html.split("<script")[0];
+check("no inline event-handler attributes in markup",
+  !/\son\w+\s*=\s*["']/.test(markup));
+check("no javascript: URLs anywhere", !/javascript:/i.test(html));
+const extHosts = [...new Set([...html.matchAll(/(?:src|href)="https:\/\/([^/"]+)/g)]
+  .map((m) => m[1]))].sort();
+check(`external subresource hosts allowlisted (${extHosts.join(",")})`,
+  extHosts.every((h) => ["fonts.googleapis.com", "fonts.gstatic.com"].includes(h)));
+check("ledger growth capped in addLedger (newest 200)",
+  /S\.ledger\.length>200/.test(html));
+check("keepsake import file-size capped before read",
+  /file\.size>2000000/.test(html));
+check("import syncs avatar panel UI with restored state",
+  html.includes('$("avatar-head").textContent=S.avatar.name'));
+try {
+  const vercel = JSON.parse(readFileSync(
+    new URL("../vercel.json", import.meta.url), "utf8"));
+  const hdrs = Object.fromEntries(
+    (vercel.headers?.[0]?.headers || []).map((h) => [h.key, h.value]));
+  const csp = hdrs["Content-Security-Policy"] || "";
+  check("vercel CSP: object/base locked, fonts+data manifest allowed",
+    csp.includes("object-src 'none'") && csp.includes("base-uri 'none'") &&
+    csp.includes("https://fonts.googleapis.com") &&
+    csp.includes("https://fonts.gstatic.com") &&
+    csp.includes("manifest-src 'self' data:") &&
+    !/script-src[^;]*https:/.test(csp));
+  check("vercel headers: nosniff + referrer + mic-only permissions",
+    hdrs["X-Content-Type-Options"] === "nosniff" &&
+    !!hdrs["Referrer-Policy"] &&
+    (hdrs["Permissions-Policy"] || "").includes("microphone=(self)") &&
+    (hdrs["Permissions-Policy"] || "").includes("camera=()"));
+} catch (e) {
+  check(`vercel.json parses with headers (${e.message})`, false);
 }
 
 console.log(failures ? `check_room: ${failures} failure(s)` : "check_room: PASS");
