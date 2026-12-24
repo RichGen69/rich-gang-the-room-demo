@@ -1535,7 +1535,7 @@ function usePower(pid){
 function renderLedger(){
   var ul=$("ledger-list");if(!ul)return;
   if(typeof renderAnalytics==="function")renderAnalytics();
-  ul.innerHTML=S.ledger.length?S.ledger.map(function(e){return "<li><span class='when'>"+e.when+"</span>"+e.html+"</li>"}).join("")
+  ul.innerHTML=S.ledger.length?S.ledger.map(function(e){return "<li><span class='when'>"+esc(e.when)+"</span>"+e.html+"</li>"}).join("")
     :"<li>The table is blank and waiting. Everything you do will be written here.</li>";
   $("legend-score").textContent=S.legend;
   $("legend-title").textContent=legendTitle();
@@ -2159,17 +2159,82 @@ function exportWorld(){
   toast("Your world, exported — Ledger, relationships, dreams and all");
   notify("World exported","A keepsake file of everything the table remembers.");
 }
+/* SANITIZE-BEGIN — keepsake import hardening (2026-12-24 audit).
+   A crafted world file must not inject markup into the page: ledger
+   HTML is reduced to text plus the two tags the app itself emits
+   (<b> and the good/bad delta span), every other field is type- and
+   range-checked, unknown character ids are dropped. Legitimate
+   exports round-trip unchanged in substance. */
+function sanitizeLedgerHtml(html){
+  var text=String(html==null?"":html)
+    .replace(/<span\s+style\s*=\s*(['"])color:var\(--(good|bad)\)\1\s*>/gi,"\u0001$2\u0002")
+    .replace(/<\/span\s*>/gi,"\u0003")
+    .replace(/<b\s*>/gi,"\u0004").replace(/<\/b\s*>/gi,"\u0005")
+    .replace(/<[^>]*>/g,"");
+  return esc(text)
+    .replace(/\u0001(good|bad)\u0002/g,"<span style='color:var(--$1)'>")
+    .replace(/\u0003/g,"</span>").replace(/\u0004/g,"<b>").replace(/\u0005/g,"</b>");
+}
+function sanitizeImportedWorld(d,cur,castIds,locations){
+  function num(v,lo,hi,fallback){
+    return (typeof v==="number"&&isFinite(v))?Math.max(lo,Math.min(hi,Math.round(v))):fallback;
+  }
+  function str(v,max,fallback){
+    return (typeof v==="string"&&v.length)?v.slice(0,max):fallback;
+  }
+  var out={};
+  out.name=str(d.name,60,cur.name);
+  out.mode=(d.mode==="spirit"||d.mode==="avatar")?d.mode:cur.mode;
+  out.rel={};out.emo={};
+  castIds.forEach(function(id){
+    out.rel[id]=num(d.rel&&d.rel[id],-100,100,cur.rel[id]||0);
+    var e=(d.emo&&d.emo[id])||{},c=cur.emo[id]||{joy:50,trust:50,awe:50,grief:50};
+    out.emo[id]={joy:num(e.joy,0,100,c.joy),trust:num(e.trust,0,100,c.trust),
+      awe:num(e.awe,0,100,c.awe),grief:num(e.grief,0,100,c.grief)};
+  });
+  out.ledger=(Array.isArray(d.ledger)?d.ledger:[]).slice(0,200)
+    .filter(function(e){return e&&typeof e==="object"})
+    .map(function(e){return{html:sanitizeLedgerHtml(e.html),
+      when:str(e.when,32,"")}});
+  out.legend=num(d.legend,0,1000000000,0);
+  out.avatar=(d.avatar&&typeof d.avatar==="object"&&typeof d.avatar.name==="string")
+    ?{name:d.avatar.name.slice(0,60),
+      title:str(d.avatar.title,120,""),gift:str(d.avatar.gift,200,"")}:null;
+  out.avatarLoc=(locations.indexOf(d.avatarLoc)>-1)?d.avatarLoc:"Ocean Drive";
+  out.talked={};out.hunts={};
+  castIds.forEach(function(id){
+    if(d.talked&&d.talked[id])out.talked[id]=true;
+  });
+  if(d.hunts&&typeof d.hunts==="object")
+    Object.keys(d.hunts).slice(0,100).forEach(function(k){
+      if(/^[a-z0-9_-]{1,40}$/i.test(k))out.hunts[k]=!!d.hunts[k];
+    });
+  out.notifications=(Array.isArray(d.notifications)?d.notifications:[]).slice(0,40)
+    .filter(function(n){return n&&typeof n==="object"})
+    .map(function(n){return{title:str(n.title,120,""),body:str(n.body,500,""),
+      when:str(n.when,32,""),read:!!n.read}});
+  out.history=(Array.isArray(d.history)?d.history:[]).slice(-80)
+    .filter(function(h){return h&&typeof h==="object"})
+    .map(function(h){return{t:num(h.t,0,9007199254740991,0),
+      avg:num(h.avg,-100,100,0),legend:num(h.legend,0,1000000000,0),
+      joy:num(h.joy,0,100,0)}});
+  out.epIdx=(typeof d.epIdx==="number"&&isFinite(d.epIdx)&&d.epIdx>=0)
+    ?Math.floor(d.epIdx)%100000:null;
+  return out;
+}
+/* SANITIZE-END */
 function importWorld(file){
   var reader=new FileReader();
   reader.onload=function(){
     try{
       var d=JSON.parse(reader.result);
       if(d.app!=="rich-gang-the-room")throw new Error("not a Room world file");
-      S.name=d.name||S.name;S.mode=d.mode||S.mode;S.rel=d.rel||S.rel;S.emo=d.emo||S.emo;
-      S.ledger=d.ledger||[];S.legend=d.legend||0;S.avatar=d.avatar||null;
-      S.avatarLoc=d.avatarLoc||"Ocean Drive";S.talked=d.talked||{};S.hunts=d.hunts||{};
-      S.notifications=d.notifications||[];S.history=d.history||[];
-      if(typeof d.epIdx==="number"){epIdx=d.epIdx;renderEpisode()}
+      var clean=sanitizeImportedWorld(d,S,CAST.map(function(c){return c.id}),LOCATIONS);
+      S.name=clean.name;S.mode=clean.mode;S.rel=clean.rel;S.emo=clean.emo;
+      S.ledger=clean.ledger;S.legend=clean.legend;S.avatar=clean.avatar;
+      S.avatarLoc=clean.avatarLoc;S.talked=clean.talked;S.hunts=clean.hunts;
+      S.notifications=clean.notifications;S.history=clean.history;
+      if(clean.epIdx!==null){epIdx=clean.epIdx;renderEpisode()}
       renderHunts();renderAll();renderStudio();
       addLedger("A world was <b>restored from a keepsake file</b>. The table remembers everything, again.");
       toast("World restored — they remember you, "+S.name);
